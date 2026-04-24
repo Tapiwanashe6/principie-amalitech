@@ -3,7 +3,6 @@ import sys
 
 
 def setup_logging() -> None:
-    """Configure root logging for the application."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -12,7 +11,6 @@ def setup_logging() -> None:
 
 
 class ExtraContextLogger(logging.LoggerAdapter):
-    """Allows passing an `extra` dictionary to inject structured fields."""
     def process(self, msg, kwargs):
         extra = kwargs.pop("extra", {})
         if extra:

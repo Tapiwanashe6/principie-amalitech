@@ -1,39 +1,44 @@
-"""FastAPI application factory and entry point."""
-
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import uuid
 from typing import Any, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.base import BaseHTTPMiddleware
 
-from .config import get_settings
-from .logger import get_logger, setup_logging
-from .middleware.request_id import RequestContextMiddleware
-from .routes.payment import router as payment_router
-from .store import MemoryStore
+from app.config import get_settings
+from app.logger import get_logger, setup_logging
+from app.routes.payment import router as payment_router
+from app.state.machine import state_manager
 
 
 log = get_logger(__name__)
 
 
+class RequestContextMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        req_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+        request.state.request_id = req_id
+        
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = req_id
+        return response
+
+
 def create_app() -> FastAPI:
-    """Build the FastAPI app. Used by tests and the server entry point."""
     setup_logging()
     settings = get_settings()
 
-    store = MemoryStore(ttl_seconds=settings.idempotency_ttl_seconds)
-
     app = FastAPI(
-        title="Idempotency-Gateway",
+        title="Idempotency-Gateway (Pipeline Architecture)",
         version="1.0.0",
-        description="Pay-Once Protocol: every (Idempotency-Key + body) is processed exactly once.",
+        description="State-machine based idempotent payment gateway using a middleware pipeline.",
     )
-    app.state.store = store
     app.state.sweeper_task = None
 
     app.add_middleware(RequestContextMiddleware)
@@ -51,7 +56,7 @@ def create_app() -> FastAPI:
             },
         )
         app.state.sweeper_task = asyncio.create_task(
-            _sweeper(store, settings.idempotency_sweep_interval_seconds)
+            _sweeper(settings.idempotency_sweep_interval_seconds, settings.idempotency_ttl_seconds)
         )
 
     @app.on_event("shutdown")
@@ -67,7 +72,7 @@ def create_app() -> FastAPI:
     async def health() -> dict[str, Any]:
         return {
             "status": "ok",
-            "idempotencyEntries": await store.size(),
+            "idempotencyEntries": len(state_manager._store),
         }
 
     app.include_router(payment_router)
@@ -116,13 +121,12 @@ def create_app() -> FastAPI:
     return app
 
 
-async def _sweeper(store: MemoryStore, interval_seconds: float) -> None:
-    """Periodic background task that purges expired idempotency entries."""
+async def _sweeper(interval_seconds: float, ttl_seconds: float) -> None:
     try:
         while True:
             await asyncio.sleep(interval_seconds)
             try:
-                await store.sweep_expired()
+                state_manager.sweep_expired(ttl_seconds)
             except Exception:
                 log.exception("sweep_failed", extra={})
     except asyncio.CancelledError:

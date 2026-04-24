@@ -18,5 +18,4 @@ class Settings(BaseSettings):
 
 @lru_cache()
 def get_settings() -> Settings:
-    """Cached dependency for retrieving app environment settings."""
     return Settings()

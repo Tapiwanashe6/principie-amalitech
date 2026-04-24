@@ -1,33 +1,30 @@
-# Idempotency-Gateway (Pay-Once Protocol)
+# Idempotency-Gateway (Middleware Pipeline + State Machine)
 
-A high-performance RESTful API gateway built in Python and FastAPI. It simulates a payment processor while guaranteeing **idempotency**: given the same `Idempotency-Key` and request payload, the operation will be executed exactly once, safely handling duplicate retries and concurrent race conditions.
+A fundamentally redesigned RESTful API gateway utilizing a **Middleware Pipeline** and an **In-Memory State Machine**. It guarantees idempotency by avoiding traditional controller-service patterns, using a high-throughput streaming architecture for handling race conditions and request lifecycles.
 
 ---
 
-## Architecture Diagram
+## Middleware Flow & State Transitions
 
 ```mermaid
-sequenceDiagram
-    participant Client
-    participant Gateway
-    participant Store as MemoryStore / Lock
-    participant Processor as Payment Service
-
-    Client->>Gateway: POST /process-payment (Key: A)
-    Gateway->>Store: Claim Key A
-    Store-->>Gateway: Claim Successful
-    Gateway->>Processor: Process Payment
+graph TD
+    A[Client Request] --> B[Response Middleware]
+    B --> C[Idempotency Middleware]
     
-    Note over Client,Gateway: While request is in-flight...
-    Client->>Gateway: POST /process-payment (Duplicate Key: A)
-    Gateway->>Store: Check Key A
-    Store-->>Gateway: Exists (Status: Processing)
-    Note over Gateway: Duplicate request AWAITS the first request's Future
+    C -->|Hash Payload| D{State Machine Lookup}
     
-    Processor-->>Gateway: Success (Charge ID: ch_123)
-    Gateway->>Store: Mark Completed, Save Response
-    Gateway-->>Client: 200 OK (Original Result)
-    Gateway-->>Client: 200 OK (Cache Hit Result)
+    D -->|State: NEW| E[Transition -> PROCESSING]
+    E --> F[Validation Middleware]
+    F --> G[Processing Middleware]
+    G --> H[Transition -> COMPLETED]
+    H --> I[Return 200 OK]
+    
+    D -->|State: PROCESSING| J[Await Future Lock]
+    J --> K[Return Cached Future Result]
+    
+    D -->|State: COMPLETED| L{Hash Matches?}
+    L -->|Yes| M[Return Cached Response]
+    L -->|No| N[Throw 409 Conflict]
 ```
 
 ---
